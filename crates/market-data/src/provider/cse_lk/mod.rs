@@ -97,7 +97,8 @@ fn trading_date(epoch_ms: i64) -> Option<NaiveDate> {
 
 fn decimal(value: Option<&Value>) -> Option<Decimal> {
     match value? {
-        // The JSON literal, not an f64, so 18.7 stays 18.7.
+        // serde_json holds numbers as f64 here (arbitrary_precision is off), so
+        // to_string prints the shortest text that round-trips to that f64: 18.7 stays 18.7.
         Value::Number(number) => {
             let literal = number.to_string();
             Decimal::from_str(&literal)
