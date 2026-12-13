@@ -334,6 +334,7 @@ impl AgentTool for CustomProviderTool {
                     headers: None,
                     method: source.method,
                     body: None,
+                    body_type: source.body_type,
                     symbol: args.symbol,
                     isin: args.isin,
                     mic: args.mic,
