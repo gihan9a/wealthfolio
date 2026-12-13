@@ -13,6 +13,11 @@ import {
 } from "./activity-split-review-provider";
 import type { TransactionRowVM } from "../lib/transactions-helpers";
 import { SpendingTransactionsTab } from "./spending-transactions-tab";
+import { profilePreferenceKey } from "@/hooks/use-persistent-state";
+import { ACTIVITY_DATE_RANGE_KEY } from "@/pages/activity/utils/date-range-filter";
+import type { DateRange } from "react-day-picker";
+import { useCashActivityPage } from "../hooks/use-cash-activity-search";
+import { resolveDatePeriodPreset } from "../lib/date-period-presets";
 
 const USD_ACCOUNT = "acct-usd";
 const EUR_ACCOUNT = "acct-eur";
@@ -73,17 +78,43 @@ const mocks = vi.hoisted(() => {
   };
 
   return {
+    timezone: undefined as string | undefined,
     categories: [] as TaxonomyCategory[],
+    moreItems: [] as Record<string, unknown>[],
+    seeRequest: vi.fn<(request: { payeeIds?: string[]; cashFlowBuckets?: string[] }) => object>(
+      () => ({}),
+    ),
+    /** The page's query string. */
+    setPayees: vi.fn(),
+    offerCategory: vi.fn(),
+    offerPayee: vi.fn(),
+    resumePayees: vi.fn(),
+    restoreCleared: vi.fn(),
+    bulkProps: undefined as
+      | undefined
+      | {
+          onSetPayee: (payee: { id: string } | null) => Promise<void>;
+          onResumePayee?: () => Promise<void>;
+        },
     translate: undefined as TFunction | undefined,
     filterProps: undefined as
       | {
           categoryOptions: FilterOption[];
           subcategoryOptions: FilterOption[];
+          payeeOptions: FilterOption[];
+          onPayeesChange: (next: Set<string>) => void;
+          selectedFlows: Set<string>;
+          filtersActive: boolean;
+          onClearAll: () => void;
           viewToggle?: React.ReactNode;
           selectedNet: { byCurrency: unknown[] };
+          dateRange: DateRange | undefined;
+          onDateRangeChange: (next: DateRange | undefined) => void;
         }
       | undefined,
     compactViewport: false,
+    searchParams: new URLSearchParams(),
+    setSearchParams: vi.fn(),
     gridProps: undefined as
       | undefined
       | { pageIndex: number; onPageChange: (index: number) => void },
@@ -123,7 +154,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("react-router-dom", () => ({
-  useSearchParams: () => [new URLSearchParams(), vi.fn()],
+  useSearchParams: () => [mocks.searchParams, mocks.setSearchParams],
 }));
 
 vi.mock("@tanstack/react-query", () => ({
@@ -166,11 +197,11 @@ vi.mock("@/hooks/use-taxonomies", () => ({
   useTaxonomy: () => ({ data: { categories: mocks.categories } }),
 }));
 vi.mock("@/lib/settings-provider", () => ({
-  useSettingsContext: () => ({ settings: { timezone: undefined } }),
+  useSettingsContext: () => ({ settings: { timezone: mocks.timezone } }),
 }));
 
 vi.mock("../hooks/use-cash-activity-search", () => ({
-  useCashActivityPage: () => ({
+  useCashActivityPage: vi.fn(() => ({
     items: [mocks.transferOut],
     totalCount: 1,
     pageCount: 1,
@@ -181,9 +212,10 @@ vi.mock("../hooks/use-cash-activity-search", () => ({
     isError: false,
     error: null,
     refetch: vi.fn(),
-  }),
-  useCashActivitySearch: () => ({
-    items: [mocks.transferOut],
+  })),
+  useCashActivitySearch: (request: { payeeIds?: string[]; cashFlowBuckets?: string[] }) => ({
+    ...mocks.seeRequest(request),
+    items: [mocks.transferOut, ...mocks.moreItems],
     totalCount: 1,
     net: [],
     baseCurrency: "EUR",
@@ -206,6 +238,19 @@ vi.mock("../hooks/use-cash-activities", () => ({
   useReplaceActivitySplits: () => mocks.mutation,
   useClearActivitySplits: () => mocks.mutation,
   useSetActivityEvent: () => mocks.mutation,
+}));
+vi.mock("./transaction-follow-ups", () => ({
+  useTransactionFollowUps: () => ({
+    offerCategory: mocks.offerCategory,
+    offerPayee: mocks.offerPayee,
+    dialogs: null,
+  }),
+}));
+vi.mock("../hooks/use-payees", () => ({
+  usePayees: () => ({ data: [{ id: "p-1", name: "Cafe", mergedIds: [] }] }),
+  useSetActivityPayees: () => ({ mutateAsync: mocks.setPayees }),
+  useResumeActivityPayees: () => ({ mutateAsync: mocks.resumePayees }),
+  useRestoreClearedPayees: () => ({ mutate: mocks.restoreCleared }),
 }));
 vi.mock("../hooks/use-spending-events", () => ({
   useSpendingEvents: () => ({ data: [] }),
@@ -235,7 +280,12 @@ vi.mock("./delete-transactions-dialog", () => ({ DeleteTransactionsDialog: () =>
 vi.mock("./transaction-card", () => ({ TransactionCard: () => null }));
 vi.mock("./selection-toolbar", () => ({ SelectionToolbar: () => null }));
 vi.mock("./split-transaction-sheet", () => ({ SplitTransactionSheet: () => null }));
-vi.mock("./transactions-bulk-bar", () => ({ TransactionsBulkBar: () => null }));
+vi.mock("./transactions-bulk-bar", () => ({
+  TransactionsBulkBar: (props: NonNullable<typeof mocks.bulkProps>) => {
+    mocks.bulkProps = props;
+    return <div data-testid="bulk-bar" />;
+  },
+}));
 vi.mock("./spending-activity-data-grid", () => ({
   SpendingActivityDataGrid: (props: NonNullable<typeof mocks.gridProps>) => {
     mocks.gridProps = props;
@@ -264,6 +314,7 @@ vi.mock("./transaction-row", async () => {
         row: { activity: { id: string } };
         onEdit: (row: unknown) => void;
         onToggleSelect: (id: string) => void;
+        onSetPayee: (ids: string[], payee: { id: string } | null) => Promise<boolean>;
       },
       _ref: unknown,
     ) => (
@@ -282,6 +333,20 @@ vi.mock("./transaction-row", async () => {
             onClick={() => props.onToggleSelect(props.row.activity.id)}
           >
             select
+          </button>
+          <button
+            type="button"
+            data-testid={`payee-${props.row.activity.id}`}
+            onClick={() => void props.onSetPayee([props.row.activity.id], { id: "p-1" })}
+          >
+            payee
+          </button>
+          <button
+            type="button"
+            data-testid={`no-payee-${props.row.activity.id}`}
+            onClick={() => void props.onSetPayee([props.row.activity.id], null)}
+          >
+            no payee
           </button>
         </td>
       </tr>
@@ -400,6 +465,34 @@ describe("SpendingTransactionsTab transfer edit", () => {
       expect(source.notes).toBe(notes);
     },
   );
+
+  it("duplicates an interest with its withholding tax and its lines (#2747)", async () => {
+    render(<SpendingTransactionsTab />);
+    const duplicateOptions = mocks.useMutation.mock.calls[0][0] as {
+      mutationFn: (row: TransactionRowVM) => Promise<unknown>;
+    };
+    const charges = [{ category: "tax", label: "TDS", amount: "100" }];
+
+    await duplicateOptions.mutationFn({
+      activity: {
+        ...mocks.transferOut,
+        id: "interest-1",
+        activityType: ActivityType.INTEREST,
+        status: ActivityStatus.POSTED,
+        amount: "900",
+        tax: "100",
+        metadata: { charges },
+        cashFlowBucket: "income",
+      },
+      category: null,
+      splitCount: 0,
+      needsReview: false,
+    });
+
+    expect(mocks.createActivity).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ amount: "900", tax: "100", metadata: { charges } }),
+    );
+  });
 
   it("loads the counterpart leg when editing a linked transfer (#1563)", async () => {
     mocks.getTransferPairForActivity.mockResolvedValue({
@@ -787,5 +880,313 @@ describe("SpendingTransactionsTab view switch", () => {
     // The mocked search has one page.
     act(() => mocks.gridProps?.onPageChange(3));
     await waitFor(() => expect(mocks.gridProps?.pageIndex).toBe(0));
+  });
+});
+
+describe("SpendingTransactionsTab date filter", () => {
+  const storageKey = profilePreferenceKey(ACTIVITY_DATE_RANGE_KEY);
+
+  beforeEach(() => {
+    mocks.useMutation.mockReset().mockReturnValue(mocks.mutation);
+    mocks.searchParams = new URLSearchParams();
+    mocks.setSearchParams.mockReset();
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    mocks.searchParams = new URLSearchParams();
+  });
+
+  it("shows all dates when nothing is stored or linked", () => {
+    render(<SpendingTransactionsTab />);
+
+    expect(mocks.filterProps?.dateRange).toBeUndefined();
+  });
+
+  it("restores the date the Investments tab stores", () => {
+    localStorage.setItem(storageKey, JSON.stringify({ from: "2026-03-01", to: "2026-03-31" }));
+
+    render(<SpendingTransactionsTab />);
+
+    expect(mocks.filterProps?.dateRange).toEqual({
+      from: new Date(2026, 2, 1),
+      to: new Date(2026, 2, 31),
+    });
+  });
+
+  it("uses the app timezone for both Last 7 days query boundaries", () => {
+    // Pick a zone with a different offset without changing the process timezone.
+    const systemIsUtc = new Date(2026, 10, 27).getTimezoneOffset() === 0;
+    mocks.timezone = systemIsUtc ? "America/Toronto" : "UTC";
+    try {
+      render(<SpendingTransactionsTab />);
+      const preset = resolveDatePeriodPreset(
+        "last7Days",
+        ((key: string) => key) as TFunction,
+        mocks.timezone,
+        new Date("2026-12-03T17:00:00Z"),
+      );
+      act(() => mocks.filterProps?.onDateRangeChange(preset.range));
+
+      expect(JSON.parse(localStorage.getItem(storageKey) ?? "null")).toEqual({
+        from: "2026-11-27",
+        to: "2026-12-03",
+      });
+      expect(useCashActivityPage).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          startDate: systemIsUtc ? "2026-11-27T05:00:00.000Z" : "2026-11-27T00:00:00.000Z",
+          endDate: systemIsUtc ? "2026-12-04T04:59:59.999Z" : "2026-12-03T23:59:59.999Z",
+        }),
+        expect.anything(),
+      );
+    } finally {
+      mocks.timezone = undefined;
+    }
+  });
+
+  it("lets dates from a link win over the stored date", () => {
+    localStorage.setItem(storageKey, JSON.stringify({ from: "2026-03-01", to: "2026-03-31" }));
+    mocks.searchParams = new URLSearchParams("tab=spending&from=2026-05-01&to=2026-05-31");
+
+    render(<SpendingTransactionsTab />);
+
+    expect(mocks.filterProps?.dateRange).toEqual({
+      from: new Date(2026, 4, 1),
+      to: new Date(2026, 4, 31),
+    });
+  });
+
+  it("stores a changed date for both tabs and drops the link's dates", () => {
+    mocks.searchParams = new URLSearchParams("tab=spending&from=2026-05-01&to=2026-05-31&q=rent");
+    render(<SpendingTransactionsTab />);
+
+    act(() => mocks.filterProps?.onDateRangeChange({ from: new Date(2026, 6, 1), to: undefined }));
+
+    expect(JSON.parse(localStorage.getItem(storageKey) ?? "null")).toEqual({ from: "2026-07-01" });
+    const update = mocks.setSearchParams.mock.calls.at(-1)?.[0] as (
+      prev: URLSearchParams,
+    ) => URLSearchParams;
+    expect(update(mocks.searchParams).toString()).toBe("tab=spending&q=rent");
+  });
+
+  it("changes a stored date without touching the URL", async () => {
+    mocks.searchParams = new URLSearchParams("tab=spending");
+    render(<SpendingTransactionsTab />);
+
+    act(() => mocks.filterProps?.onDateRangeChange({ from: undefined, to: new Date(2026, 7, 15) }));
+
+    await waitFor(() =>
+      expect(mocks.filterProps?.dateRange).toEqual({ from: undefined, to: new Date(2026, 7, 15) }),
+    );
+    expect(JSON.parse(localStorage.getItem(storageKey) ?? "null")).toEqual({ to: "2026-08-15" });
+    expect(mocks.setSearchParams).not.toHaveBeenCalled();
+  });
+});
+
+describe("SpendingTransactionsTab payees", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    mocks.compactViewport = false;
+    mocks.useMutation.mockReset().mockReturnValue(mocks.mutation);
+    mocks.setPayees.mockReset().mockResolvedValue(undefined);
+    mocks.resumePayees.mockReset().mockResolvedValue(undefined);
+    mocks.offerPayee.mockReset();
+    mocks.toastSuccess.mockReset();
+    mocks.moreItems = ["w-1", "w-2"].map((id) => ({
+      ...mocks.transferOut,
+      id,
+      activityType: "WITHDRAWAL",
+      sourceGroupId: null,
+      cashFlowBucket: "spending",
+      payeeByHand: id === "w-2",
+    }));
+  });
+  afterEach(() => {
+    mocks.moreItems = [];
+    mocks.searchParams = new URLSearchParams("");
+  });
+
+  it("keeps a link's cash flow filter, shows it, and ignores unknown flows", () => {
+    mocks.searchParams = new URLSearchParams("flows=income,bogus");
+    render(<SpendingTransactionsTab />);
+    expect(mocks.seeRequest.mock.lastCall?.[0].cashFlowBuckets).toEqual(["income"]);
+    expect(mocks.filterProps?.selectedFlows).toEqual(new Set(["income", "bogus"]));
+    expect(mocks.filterProps?.filtersActive).toBe(true);
+    act(() => mocks.filterProps?.onClearAll());
+    expect(mocks.seeRequest.mock.lastCall?.[0].cashFlowBuckets).toBeUndefined();
+  });
+
+  it("filters by payee, or by having none", () => {
+    render(<SpendingTransactionsTab />);
+    expect(mocks.filterProps?.payeeOptions).toEqual([
+      { value: "__none__", label: "spending:payees.clear" },
+      { value: "p-1", label: "Cafe" },
+    ]);
+    expect(mocks.filterProps?.filtersActive).toBe(false);
+    act(() => mocks.filterProps?.onPayeesChange(new Set(["p-1", "__none__"])));
+    expect(mocks.seeRequest.mock.lastCall?.[0].payeeIds).toEqual(["__none__", "p-1"]);
+    expect(mocks.filterProps?.filtersActive).toBe(true);
+    act(() => mocks.filterProps?.onClearAll());
+    expect(mocks.seeRequest.mock.lastCall?.[0].payeeIds).toBeUndefined();
+  });
+
+  it("changes the selection's payees in one call, without transfers, and keeps it on failure", async () => {
+    // A transfer between the user's accounts whose payee was set before it was linked.
+    mocks.moreItems.push({ ...mocks.transferOut, id: "out-2", payeeByHand: true });
+    render(<SpendingTransactionsTab />);
+    const select = async (id: string) => fireEvent.click(await screen.findByTestId(`select-${id}`));
+    for (const id of ["out-1", "w-1", "w-2"]) await select(id);
+    mocks.setPayees.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => mocks.bulkProps?.onSetPayee({ id: "p-1" }));
+    expect(screen.getByTestId("bulk-bar")).toBeInTheDocument();
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+
+    await act(async () => mocks.bulkProps?.onSetPayee(null));
+    expect(mocks.setPayees.mock.calls).toEqual([
+      [{ activityIds: ["w-1", "w-2"], payee: { id: "p-1" } }],
+      [{ activityIds: ["w-1", "w-2"], payee: null }],
+    ]);
+    expect(mocks.toastSuccess).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("bulk-bar")).not.toBeInTheDocument();
+
+    // Only a payee set by hand can be reset, also in a mixed selection.
+    await select("w-1");
+    await select("out-2");
+    expect(mocks.bulkProps?.onResumePayee).toBeUndefined();
+    await select("w-2");
+    await act(async () => mocks.bulkProps?.onResumePayee?.());
+    expect(mocks.resumePayees).toHaveBeenCalledExactlyOnceWith(["w-2"]);
+    expect(mocks.offerPayee).not.toHaveBeenCalled();
+  });
+
+  it("offers to undo a reset, which sets each payee by hand as it was", async () => {
+    mocks.moreItems = [
+      { ...mocks.moreItems[0], id: "w-1", payeeByHand: true, payee: { id: "p-1", name: "Cafe" } },
+      { ...mocks.moreItems[0], id: "w-2", payeeByHand: true, payee: null },
+      { ...mocks.moreItems[0], id: "w-3", payeeByHand: true, payee: { id: "p-1", name: "Cafe" } },
+      { ...mocks.moreItems[0], id: "w-4", payeeByHand: false, payee: { id: "p-1", name: "Cafe" } },
+    ];
+    render(<SpendingTransactionsTab />);
+    for (const id of ["w-1", "w-2", "w-3", "w-4"]) {
+      fireEvent.click(await screen.findByTestId(`select-${id}`));
+    }
+    await act(async () => mocks.bulkProps?.onResumePayee?.());
+    expect(mocks.resumePayees).toHaveBeenCalledExactlyOnceWith(["w-1", "w-2", "w-3"]);
+    expect(mocks.setPayees).not.toHaveBeenCalled();
+    const [, options] = mocks.toastSuccess.mock.lastCall as [
+      string,
+      { action: { label: string; onClick: () => void } },
+    ];
+    expect(options.action.label).toBe("spending:payeeSuggestions.undo");
+
+    await act(async () => options.action.onClick());
+    // One call per payee, and one for the rows the user had cleared. The reset
+    // changed no category, so neither does putting the payees back.
+    expect(mocks.setPayees.mock.calls).toEqual([
+      [{ activityIds: ["w-1", "w-3"], payee: { id: "p-1" }, categorize: false }],
+      [{ activityIds: ["w-2"], payee: null, categorize: false }],
+    ]);
+    // Putting a payee back is not a new choice to follow up on.
+    expect(mocks.offerPayee).not.toHaveBeenCalled();
+  });
+
+  it("keeps a payee chosen by hand after the reset when the reset is undone", async () => {
+    const row = (id: string, payeeByHand: boolean, payee: string) => ({
+      ...mocks.moreItems[0],
+      id,
+      payeeByHand,
+      payee: { id: payee, name: payee },
+    });
+    mocks.moreItems = [row("w-1", true, "p-1"), row("w-2", true, "p-1")];
+    const { rerender } = render(<SpendingTransactionsTab />);
+    for (const id of ["w-1", "w-2"]) {
+      fireEvent.click(await screen.findByTestId(`select-${id}`));
+    }
+    await act(async () => mocks.bulkProps?.onResumePayee?.());
+    const [, options] = mocks.toastSuccess.mock.lastCall as [
+      string,
+      { action: { onClick: () => void } },
+    ];
+    // The reset found a payee for one row, and the user then chose another for the other.
+    mocks.moreItems = [row("w-1", false, "p-9"), row("w-2", true, "p-2")];
+    rerender(<SpendingTransactionsTab />);
+
+    await act(async () => options.action.onClick());
+    expect(mocks.setPayees.mock.calls).toEqual([
+      [{ activityIds: ["w-1"], payee: { id: "p-1" }, categorize: false }],
+    ]);
+  });
+
+  it("puts the other payees back when one of them fails on undo", async () => {
+    const byHand = (id: string, payee: string) => ({
+      ...mocks.moreItems[0],
+      id,
+      payeeByHand: true,
+      payee: { id: payee, name: payee },
+    });
+    mocks.moreItems = [byHand("w-1", "p-1"), byHand("w-2", "p-2"), byHand("w-3", "p-3")];
+    render(<SpendingTransactionsTab />);
+    for (const id of ["w-1", "w-2", "w-3"]) {
+      fireEvent.click(await screen.findByTestId(`select-${id}`));
+    }
+    await act(async () => mocks.bulkProps?.onResumePayee?.());
+    const [, options] = mocks.toastSuccess.mock.lastCall as [
+      string,
+      { action: { onClick: () => void } },
+    ];
+    mocks.toastSuccess.mockClear();
+    mocks.setPayees
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("gone"))
+      .mockResolvedValueOnce(undefined);
+
+    await act(async () => options.action.onClick());
+    expect(mocks.setPayees.mock.lastCall).toEqual([
+      { activityIds: ["w-3"], payee: { id: "p-3" }, categorize: false },
+    ]);
+    expect(mocks.toastSuccess).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("setCount"));
+  });
+
+  it("offers no undo for a payee change that reset nothing", async () => {
+    render(<SpendingTransactionsTab />);
+    fireEvent.click(await screen.findByTestId("select-w-1"));
+    await act(async () => mocks.bulkProps?.onSetPayee({ id: "p-1" }));
+    expect(mocks.toastSuccess).toHaveBeenCalledExactlyOnceWith(expect.any(String), undefined);
+  });
+
+  it('offers to undo "No payee", which puts each payee back with its source', async () => {
+    mocks.restoreCleared.mockReset();
+    mocks.moreItems[0] = {
+      ...mocks.moreItems[0],
+      payeeLink: { payeeId: "p-1", source: "rule" },
+    } as (typeof mocks.moreItems)[number];
+    render(<SpendingTransactionsTab />);
+    for (const id of ["w-1", "w-2"]) fireEvent.click(await screen.findByTestId(`select-${id}`));
+    await act(async () => mocks.bulkProps?.onSetPayee(null));
+    expect(mocks.setPayees).toHaveBeenCalledExactlyOnceWith({
+      activityIds: ["w-1", "w-2"],
+      payee: null,
+    });
+    const { action } = mocks.toastSuccess.mock.lastCall![1] as { action: { onClick: () => void } };
+    expect(mocks.restoreCleared).not.toHaveBeenCalled();
+    act(() => action.onClick());
+    // The row a rule found is the rule's again, and the one without a payee row has none.
+    expect(mocks.restoreCleared).toHaveBeenCalledExactlyOnceWith([
+      { activityId: "w-1", link: { payeeId: "p-1", source: "rule" } },
+      { activityId: "w-2", link: null },
+    ]);
+  });
+
+  it("offers similar rows after one row gets a payee, once it is saved", async () => {
+    render(<SpendingTransactionsTab />);
+    const click = async (id: string) =>
+      act(async () => void fireEvent.click(await screen.findByTestId(id)));
+    mocks.setPayees.mockRejectedValueOnce(new Error("offline"));
+    await click("payee-w-1");
+    await click("no-payee-w-1");
+    expect(mocks.setPayees).toHaveBeenCalledTimes(2);
+    expect(mocks.offerPayee).not.toHaveBeenCalled();
+    await click("payee-w-1");
+    expect(mocks.offerPayee).toHaveBeenCalledExactlyOnceWith("w-1");
   });
 });

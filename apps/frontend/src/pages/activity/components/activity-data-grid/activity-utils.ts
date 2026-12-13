@@ -9,6 +9,7 @@ import {
 } from "@/lib/activity-utils";
 import { buildAssetResolutionInput, normalizeOptionalString } from "@/lib/asset-resolution-input";
 import { ActivityStatus, ActivityType, SUBTYPES_BY_ACTIVITY_TYPE } from "@/lib/constants";
+import { chargeLinesForCopy } from "@/lib/activity-charges";
 import type { Account } from "@/lib/types";
 import { normalizeDecimalString, parseLocalDateTime } from "@/lib/utils";
 import type {
@@ -186,6 +187,8 @@ export function valuesAreEqual(field: string, prevValue: unknown, nextValue: unk
     if (prevTime === null || nextTime === null) return false;
     return prevTime === nextTime;
   }
+  // The cell shows and saves a missing description as "", which would clear it.
+  if (field === "description") return (prevValue ?? "") === (nextValue ?? "");
   return Object.is(prevValue, nextValue);
 }
 
@@ -499,6 +502,8 @@ export function applyTransactionUpdate(params: TransactionUpdateParams): LocalTr
     updated = applySplitDefaults(updated);
   } else if (field === "comment") {
     updated = { ...updated, comment: typeof value === "string" ? value : "" };
+  } else if (field === "description") {
+    updated = { ...updated, description: typeof value === "string" ? value : "" };
   } else if (field === "fxRate") {
     updated = { ...updated, fxRate: normalizeDecimalString(value) };
   } else if (field === "subtype") {
@@ -642,20 +647,24 @@ export function buildSavePayload(
     const isNew = transaction.isNew === true;
 
     // Build metadata JSON if an explicit performance boundary is present.
-    let metadataJson: string | undefined;
+    let metadata: Record<string, unknown> | undefined;
     if (supportsBoundary && transaction.isExternal != null) {
-      // Existing updates retain metadata. New manual duplicates carry only the boundary marker.
+      // Existing updates retain metadata. New manual duplicates carry only the boundary marker
+      // and the fee and tax lines below.
       const existingMeta =
         !isNew && typeof transaction.metadata === "object" ? transaction.metadata : {};
-      const newMeta = {
+      metadata = {
         ...existingMeta,
         flow: {
           ...(existingMeta?.flow as Record<string, unknown> | undefined),
           is_external: transaction.isExternal,
         },
       };
-      metadataJson = JSON.stringify(newMeta);
     }
+    // A new duplicate keeps its source's lines while they still add up to the row's totals.
+    const chargeLines = isNew ? chargeLinesForCopy(transaction) : undefined;
+    if (chargeLines) metadata = { ...metadata, ...chargeLines };
+    const metadataJson = metadata ? JSON.stringify(metadata) : undefined;
 
     // Common payload fields (shared between create and update)
     const fxRate =
@@ -679,6 +688,8 @@ export function buildSavePayload(
       status: transaction.status,
       fxRate,
       notes: transaction.comment?.trim() || undefined,
+      // Kept as typed. Left out when the row has none; "" clears it.
+      description: transaction.description ?? undefined,
       metadata: metadataJson,
     };
 
@@ -747,6 +758,7 @@ export function buildSavePayload(
       // own review, so it attests explicitly.
       const updatePayload: ActivityUpdatePayload = {
         ...basePayload,
+        notes: basePayload.notes ?? null,
         amount: sendsAmount ? basePayload.amount : undefined,
         subtype: transaction.subtype ?? "",
         needsReview: attestsCustomTotal
@@ -849,6 +861,7 @@ export const TRACKED_FIELDS: (keyof LocalTransaction)[] = [
   "fxRate",
   "accountId",
   "currency",
+  "description",
   "comment",
 ];
 

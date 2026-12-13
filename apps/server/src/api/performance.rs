@@ -12,6 +12,7 @@ use wealthfolio_core::{
         AccountServiceTrait, TrackingMode,
     },
     portfolio::{
+        holdings::RealizedSales,
         income::IncomeSummary,
         performance::{
             calculate_performance_summary_batch_for_accounts, empty_performance_metrics,
@@ -138,6 +139,34 @@ fn performance_accounts_by_id(
         .collect())
 }
 
+struct ResolvedPerformanceScope {
+    resolved: wealthfolio_core::portfolios::ResolvedAccountScope,
+    accounts_by_id: HashMap<String, Account>,
+    account_ids: Vec<String>,
+}
+
+fn resolve_performance_scope_accounts(
+    state: &AppState,
+    filter: &AccountScope,
+) -> ApiResult<ResolvedPerformanceScope> {
+    let base = state
+        .base_currency
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let resolved = state
+        .portfolio_service
+        .resolve_account_scope(filter, &base)
+        .map_err(crate::error::ApiError::from)?;
+    let accounts_by_id = performance_accounts_by_id(state, &resolved.account_ids)?;
+    let account_ids = performance_account_ids_from_map(&accounts_by_id, &resolved.account_ids);
+    Ok(ResolvedPerformanceScope {
+        resolved,
+        accounts_by_id,
+        account_ids,
+    })
+}
+
 async fn calculate_performance_history(
     axum::Extension(state): axum::Extension<Arc<AppState>>,
     Json(body): Json<PerfBody>,
@@ -145,19 +174,31 @@ async fn calculate_performance_history(
     let start = parse_date_optional(body.start_date, "startDate")?;
     let end = parse_date_optional(body.end_date, "endDate")?;
     let tracking_mode = parse_tracking_mode(body.tracking_mode);
+    // A benchmark with a scope replays that scope's deposits and withdrawals.
+    if let (true, Some(filter)) = (body.item_type == "symbol", body.filter.as_ref()) {
+        // A scope that cannot be resolved has nothing to replay: the benchmark
+        // keeps its price return and withholds its money-weighted view.
+        let account_ids = match resolve_performance_scope_accounts(&state, filter) {
+            Ok(scope) => scope.account_ids,
+            // The error text can carry account data: it stays out of the log.
+            Err(_) => {
+                tracing::warn!("Benchmark scope not resolved; deposits not replayed");
+                Vec::new()
+            }
+        };
+        let metrics = state
+            .performance_service
+            .calculate_symbol_performance_replayed(&body.item_id, start, end, &account_ids)
+            .await?;
+        return Ok(Json(metrics));
+    }
     let metrics = if let (true, Some(filter)) = (body.item_type == "account", body.filter.as_ref())
     {
-        let base = state
-            .base_currency
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let resolved = state
-            .portfolio_service
-            .resolve_account_scope(filter, &base)
-            .map_err(crate::error::ApiError::from)?;
-        let accounts_by_id = performance_accounts_by_id(&state, &resolved.account_ids)?;
-        let account_ids = performance_account_ids_from_map(&accounts_by_id, &resolved.account_ids);
+        let ResolvedPerformanceScope {
+            resolved,
+            accounts_by_id,
+            account_ids,
+        } = resolve_performance_scope_accounts(&state, filter)?;
         if account_ids.is_empty() {
             let mut result = empty_performance_metrics(
                 &resolved.scope_id,
@@ -517,6 +558,35 @@ async fn get_income_summary(
     Ok(Json(items))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RealizedSalesBody {
+    filter: AccountScope,
+    start_date: Option<String>,
+    end_date: Option<String>,
+}
+
+/// The sales in an account scope after `startDate` up to and including
+/// `endDate`, the convention performance periods use.
+async fn get_realized_sales(
+    axum::Extension(state): axum::Extension<Arc<AppState>>,
+    Json(body): Json<RealizedSalesBody>,
+) -> ApiResult<Json<RealizedSales>> {
+    let start = parse_date_optional(body.start_date, "startDate")?;
+    let end = parse_date_optional(body.end_date, "endDate")?;
+    let scope = resolve_performance_scope_accounts(&state, &body.filter)?;
+    let sales = state
+        .holdings_service
+        .get_realized_sales(
+            &scope.account_ids,
+            &scope.resolved.base_currency,
+            start,
+            end,
+        )
+        .await?;
+    Ok(Json(sales))
+}
+
 pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
         .route(
@@ -526,6 +596,7 @@ pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/performance/history", post(calculate_performance_history))
         .route("/performance/summary", post(calculate_performance_summary))
         .route("/performance/summaries", post(get_performance_summaries))
+        .route("/performance/realized-sales", post(get_realized_sales))
         .route("/income/summary", get(get_income_summary_for_account))
         .route("/income/summary/query", post(get_income_summary))
 }

@@ -15,7 +15,7 @@ import {
   searchActivities,
 } from "@/adapters";
 import { getCashActivityLabel, isCreditCardAccountType } from "@/features/spending/lib/constants";
-import { localizeActivityTypeName } from "@/lib/activity-utils";
+import { activityTexts, localizeActivityTypeName } from "@/lib/activity-utils";
 import { ActivityStatus, ActivityType } from "@/lib/constants";
 import {
   getEffectiveType,
@@ -34,7 +34,6 @@ import {
   CollapsibleTrigger,
   Icons,
   Input,
-  ScrollArea,
   Select,
   SelectContent,
   SelectItem,
@@ -120,6 +119,8 @@ interface NormalizedTransferActivity {
   assetId?: string;
   assetSymbol?: string;
   notes?: string;
+  /** The statement's text, searched beside the note. */
+  description?: string | null;
   sourceGroupId?: string;
   status?: string;
 }
@@ -226,6 +227,7 @@ function normalizeActivity(
     assetId: activity.assetId,
     assetSymbol: getActivityAssetSymbol(activity),
     notes: getActivityNotes(activity),
+    description: activity.description,
     sourceGroupId: activity.sourceGroupId,
     status: activity.status,
   };
@@ -297,10 +299,22 @@ function dateWindow(date: Date | string, windowDays: number): { from: string; to
   return { from: formatDateISO(from), to: formatDateISO(to) };
 }
 
+/** The statement's text, then the user's note when it differs. */
+function activityTextLine(activity: NormalizedTransferActivity): string {
+  const texts = activityTexts(activity.description, activity.notes);
+  return [texts.description, texts.note].filter(Boolean).join(" · ");
+}
+
 function activityMatchesText(activity: NormalizedTransferActivity, searchText: string): boolean {
   const needle = searchText.trim().toLowerCase();
   if (!needle) return true;
-  const haystack = [activity.notes, activity.assetSymbol, activity.assetId, activity.accountName]
+  const haystack = [
+    activity.notes,
+    activity.description,
+    activity.assetSymbol,
+    activity.assetId,
+    activity.accountName,
+  ]
     .filter(Boolean)
     .join(" ")
     .toLowerCase();
@@ -420,7 +434,9 @@ function ActivitySummaryRow({
         </span>
       </div>
       <div className="text-muted-foreground flex items-center justify-between gap-3 text-xs">
-        <span className="min-w-0 truncate">{normalized.notes || symbol}</span>
+        <span dir="auto" className="min-w-0 truncate">
+          {activityTextLine(normalized) || symbol}
+        </span>
         <span className="shrink-0">
           {quantity != null ? `${Math.abs(quantity)} ${symbol}` : normalized.currency}
         </span>
@@ -579,8 +595,12 @@ function PairDetails({
     },
     { label: t("common:status"), value: status },
     {
+      label: t("activity:detail.description"),
+      value: (leg) => activityTexts(leg.description, getActivityNotes(leg)).description ?? null,
+    },
+    {
       label: t("activity:detail.notes"),
-      value: (leg) => getActivityNotes(leg)?.trim() || null,
+      value: (leg) => activityTexts(leg.description, getActivityNotes(leg)).note ?? null,
     },
   ];
   const rows = fields
@@ -701,7 +721,7 @@ function CandidateButton({
   const normalized = normalizeActivity(candidate.activity, accountMap);
   const amount = amountValue(normalized);
   const quantity = parseNumber(normalized.quantity);
-  const note = normalized.notes?.trim();
+  const note = activityTextLine(normalized);
   return (
     <button
       type="button"
@@ -730,7 +750,7 @@ function CandidateButton({
             />
           )}
         </span>
-        <span className="text-muted-foreground block truncate text-xs">
+        <span className="text-muted-foreground block truncate text-xs" title={note}>
           {dateFormatting.formatDateTime(normalized.date)}
           {note ? ` · ${note}` : ""}
         </span>
@@ -1539,7 +1559,8 @@ function ManualTransferSearch({
               count: filteredManualResults.length,
             })}
           </div>
-          <ScrollArea className="max-h-72 overflow-y-auto">
+          {/* Not ScrollArea: its content grows to the widest note, so rows would scroll sideways instead of truncating. */}
+          <div className="max-h-72 overflow-y-auto">
             <div className="pe-3">
               {filteredManualResults.length > 0 ? (
                 <CandidateList>
@@ -1559,7 +1580,7 @@ function ManualTransferSearch({
                 </div>
               )}
             </div>
-          </ScrollArea>
+          </div>
         </div>
       ) : null}
     </div>

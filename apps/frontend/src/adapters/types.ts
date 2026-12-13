@@ -94,6 +94,18 @@ export type {
   Permission,
 };
 
+/** Parsed provider callback of an addon sign-in redirect. */
+export interface AddonRedirectFlowResult {
+  code?: string;
+  state: string;
+  error?: string;
+  errorDescription?: string;
+}
+
+export type AddonRedirectFlowStatus =
+  | { status: "pending" }
+  | { status: "completed"; result: AddonRedirectFlowResult };
+
 export interface ExtractedAddon {
   metadata: AddonManifest;
   files: AddonFile[];
@@ -305,6 +317,7 @@ export type BackendRestoreErrorCode =
   | "SNAPSHOT_WAIT_TIMED_OUT"
   | "SNAPSHOT_UNAVAILABLE"
   | "SNAPSHOT_SCHEMA_NEWER"
+  | "SNAPSHOT_SCHEMA_OLDER"
   | "SNAPSHOT_INVALID"
   | "TRANSFER_FAILED"
   | "BACKUP_FAILED"

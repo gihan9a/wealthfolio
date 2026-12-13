@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { ActivityType } from "@/lib/constants";
 import type { ActivityDetails } from "@/lib/types";
 import { act, renderHook } from "@testing-library/react";
@@ -334,6 +335,26 @@ describe("useActivityGridState", () => {
 
       // Local dirty changes should be preserved
       expect(result.current.localTransactions[0].quantity).toBe("20");
+    });
+
+    it("keeps an edited row in its place when the server data updates", () => {
+      const ids = ["act-1", "act-2", "act-3"];
+      const { result, rerender } = renderHook(
+        ({ activities }) => useActivityGridState({ activities }),
+        { initialProps: { activities: ids.map((id) => createMockActivity({ id })) } },
+      );
+      act(() => {
+        result.current.setLocalTransactions((prev) =>
+          prev.map((row) => (row.id === "act-3" ? { ...row, comment: "Edited" } : row)),
+        );
+        result.current.markDirty("act-3");
+      });
+
+      // As after a change saved apart from the grid's edits, such as a payee.
+      rerender({ activities: ids.map((id) => createMockActivity({ id })) });
+
+      expect(result.current.localTransactions.map((row) => row.id)).toEqual(ids);
+      expect(result.current.localTransactions[2].comment).toBe("Edited");
     });
 
     it("should update non-dirty transactions from server", () => {

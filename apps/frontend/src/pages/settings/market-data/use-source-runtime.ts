@@ -187,6 +187,7 @@ export function useSourceRuntime({
         format,
         url: rawUrl,
         pricePath: dummyPath,
+        publicOnly: form.getValues(`${prefix}.publicOnly`),
         symbol,
         currency: normalizedCurrencyInput(inputsState.currency),
         from: isHistorical ? inputsState.from : undefined,
@@ -201,7 +202,7 @@ export function useSourceRuntime({
       {
         onSuccess: (result) => {
           const statusCode = result.statusCode ?? undefined;
-          if (statusCode != null && (statusCode < 200 || statusCode >= 400)) {
+          if (statusCode != null && (statusCode < 200 || statusCode >= 300)) {
             setRawResponse(null);
             setDetectedElements([]);
             setDetectedTables([]);
@@ -277,6 +278,7 @@ export function useSourceRuntime({
             format: values?.format ?? "json",
             url: rawUrl,
             pricePath: path,
+            publicOnly: values?.publicOnly,
             datePath: values?.datePath || undefined,
             dateFormat: values?.dateFormat || undefined,
             currencyPath: values?.currencyPath || undefined,
