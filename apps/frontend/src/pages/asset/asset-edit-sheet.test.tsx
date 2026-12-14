@@ -458,7 +458,7 @@ describe("AssetEditSheet symbol", () => {
     },
   );
 
-  it.each(["OPTION", "BOND", "CRYPTO", "METAL"])("keeps the symbol of a %s locked", (type) => {
+  it.each(["OPTION", "BOND", "CRYPTO", "METAL"])("keeps the symbol locked for %s", (type) => {
     renderSheet(buildAsset({ instrumentType: type }));
 
     expect(symbolInput()).toBeDisabled();
