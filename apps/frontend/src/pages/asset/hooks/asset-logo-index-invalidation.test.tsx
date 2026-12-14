@@ -1,10 +1,11 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAlternativeAssetMutations } from "@/pages/asset/alternative-assets/hooks/use-alternative-asset-mutations";
 import { toast } from "@wealthfolio/ui/components/ui/use-toast";
+import enAsset from "@/i18n/locales/en/asset.json";
 import { BackendError } from "@/lib/backend-error";
 import { QueryKeys } from "@/lib/query-keys";
 
@@ -112,6 +113,56 @@ describe("asset logo index invalidation", () => {
   });
 });
 
+// Intent: a saved symbol is shown, and reopening either editor can't send the
+// previous one back, even when the re-read after the save fails.
+describe("asset profile save", () => {
+  it("keeps the saved symbol in both editors' caches when the re-reads fail", async () => {
+    const stored = {
+      id: assetId,
+      displayCode: "ACL.N",
+      instrumentExchangeMic: "XCOL",
+      exchangeName: "CSE",
+      notes: "Cables",
+    };
+    // What the update answers with: the saved row, without the derived exchange name.
+    const saved = { ...stored, displayCode: "ACL.N0000", exchangeName: null, notes: null };
+    const other = { ...stored, id: "asset-b", displayCode: "JKH.N" };
+    adapterMocks.updateAssetProfile.mockResolvedValueOnce(saved);
+    const listRead = vi.fn().mockRejectedValue(new Error("offline"));
+    const profileRead = vi.fn().mockRejectedValue(new Error("offline"));
+    listRead.mockResolvedValueOnce([stored, other]);
+    profileRead.mockResolvedValueOnce(stored);
+
+    const { queryClient, wrapper } = createHarness();
+    const { result } = renderHook(
+      () => ({
+        securities: useQuery({ queryKey: [QueryKeys.ASSETS], queryFn: listRead }),
+        detail: useQuery({ queryKey: [QueryKeys.ASSET_DATA, assetId], queryFn: profileRead }),
+        profile: useAssetProfileMutations(),
+      }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.securities.data).toEqual([stored, other]));
+    await waitFor(() => expect(result.current.detail.data).toEqual(stored));
+
+    await act(async () => {
+      await result.current.profile.updateAssetProfileMutation.mutateAsync({
+        id: assetId,
+        displayCode: "ACL.N0000",
+        notes: null,
+      });
+    });
+    await waitFor(() => {
+      expect(queryClient.getQueryState([QueryKeys.ASSETS])?.status).toBe("error");
+      expect(queryClient.getQueryState([QueryKeys.ASSET_DATA, assetId])?.status).toBe("error");
+    });
+
+    const kept = { ...saved, exchangeName: "CSE" };
+    expect(queryClient.getQueryData([QueryKeys.ASSETS])).toEqual([kept, other]);
+    expect(queryClient.getQueryData([QueryKeys.ASSET_DATA, assetId])).toEqual(kept);
+  });
+});
+
 describe("asset profile identity conflicts", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -139,10 +190,29 @@ describe("asset profile identity conflicts", () => {
     expect(toast).toHaveBeenCalledWith(
       expect.objectContaining({
         variant: "destructive",
-        description:
-          "Another asset already has this identity. Your changes were not saved. Use the existing asset or choose a different exchange.",
+        description: enAsset.editSheet.identity_conflict,
       }),
     );
     expect(invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  // Intent: suggest another symbol only where the editor lets it be changed.
+  it.each([
+    ["EQUITY", enAsset.editSheet.identity_conflict_symbol],
+    ["OPTION", enAsset.editSheet.identity_conflict],
+  ])("words the advice for a %s", async (instrumentType, description) => {
+    adapterMocks.updateAssetProfile.mockRejectedValueOnce(
+      new BackendError("ASSET_IDENTITY_CONFLICT"),
+    );
+    const { wrapper } = createHarness();
+    const { result } = renderHook(useAssetProfileMutations, { wrapper });
+
+    await act(async () => {
+      await expect(
+        result.current.updateAssetProfileMutation.mutateAsync({ id: assetId, instrumentType }),
+      ).rejects.toThrow();
+    });
+
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description }));
   });
 });
