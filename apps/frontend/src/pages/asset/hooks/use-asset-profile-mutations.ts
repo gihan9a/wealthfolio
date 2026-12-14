@@ -5,6 +5,7 @@ import { updateAssetProfile, updateQuoteMode, logger } from "@/adapters";
 import { toast } from "@wealthfolio/ui/components/ui/use-toast";
 import { QueryKeys } from "@/lib/query-keys";
 import { backendError } from "@/lib/backend-error";
+import { isSymbolEditable } from "../asset-utils";
 
 export const useAssetProfileMutations = () => {
   const queryClient = useQueryClient();
@@ -12,13 +13,16 @@ export const useAssetProfileMutations = () => {
 
   const handleSuccess = (message: string, assetId: string) => {
     queryClient.invalidateQueries({ queryKey: [QueryKeys.HOLDINGS] });
-    queryClient.invalidateQueries({ queryKey: [QueryKeys.ASSET_DATA, assetId] });
+    const profileRefresh = queryClient.invalidateQueries({
+      queryKey: [QueryKeys.ASSET_DATA, assetId],
+    });
     queryClient.invalidateQueries({ queryKey: [QueryKeys.ACTIVITY_DATA] });
     queryClient.invalidateQueries({ queryKey: [QueryKeys.CURRENT_VALUATION] });
     toast({
       title: message,
       variant: "success",
     });
+    return profileRefresh;
   };
 
   const handleError = (action: string, description?: string) => {
@@ -33,19 +37,24 @@ export const useAssetProfileMutations = () => {
     mutationFn: updateAssetProfile,
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: [QueryKeys.ENTITY_IMAGE_INDEX] });
-      handleSuccess(i18n.t("asset:notifications.profile_updated"), result.id);
+      // The edit sheet sends back the symbol its screen holds, so the save resolves
+      // only once those reads are fresh; a quick reopen can't undo a rename.
+      return Promise.all([
+        handleSuccess(i18n.t("asset:notifications.profile_updated"), result.id),
+        queryClient.invalidateQueries({ queryKey: [QueryKeys.ASSETS], exact: true }),
+      ]);
     },
-    onError: (error) => {
+    onError: (error, payload) => {
       logger.error(`Error updating asset profile: ${error}`);
       // Web returns a typed code; desktop rejects with the core error text.
       const message = error instanceof Error ? error.message : String(error);
       const isIdentityConflict =
         backendError(error)?.errorCode === "ASSET_IDENTITY_CONFLICT" ||
         message.includes("ASSET_IDENTITY_CONFLICT:");
-      handleError(
-        "profile_failed",
-        isIdentityConflict ? t("editSheet.identity_conflict") : undefined,
-      );
+      const conflict = isSymbolEditable(payload.instrumentType)
+        ? t("editSheet.identity_conflict_symbol")
+        : t("editSheet.identity_conflict");
+      handleError("profile_failed", isIdentityConflict ? conflict : undefined);
     },
   });
 

@@ -430,6 +430,14 @@ describe("AssetEditSheet symbol", () => {
     return mutateAsync.mock.calls.at(-1)![0].displayCode as string;
   }
 
+  it("describes the symbol field with what a rename keeps", () => {
+    renderSheet(stock());
+
+    expect(symbolInput()).toHaveAccessibleDescription(
+      "Transactions, holdings and prices stay with this security. Import files that use the old symbol will need matching.",
+    );
+  });
+
   it("sends a typed symbol as the display code", async () => {
     renderSheet(stock());
     setInputValue(symbolInput(), "acl.n0000 ");

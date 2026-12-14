@@ -47,6 +47,7 @@ import { Button } from "@wealthfolio/ui/components/ui/button";
 import {
   Form,
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -84,6 +85,7 @@ import {
   instrumentDefaultMultiplier,
 } from "./asset-contract-multiplier";
 import { serializeProviderConfig } from "./asset-provider-config";
+import { isSymbolEditable } from "./asset-utils";
 import { useAssetProfileMutations } from "./hooks/use-asset-profile-mutations";
 
 // Schema for a single provider override (type is derived from instrument type)
@@ -139,9 +141,6 @@ const assetFormSchema = (t: TFunction, storedSymbol: string) =>
 
 type AssetFormValues = z.infer<ReturnType<typeof assetFormSchema>>;
 type ProviderOverride = z.infer<typeof providerOverrideSchema>;
-
-// Option, bond, crypto, metal and FX symbols encode contract, ISIN or pair parts.
-const isSymbolEditable = (instrumentType?: string | null): boolean => instrumentType === "EQUITY";
 
 const normalizeMic = (mic?: string | null): string => mic?.trim().toUpperCase() ?? "";
 
@@ -983,11 +982,13 @@ export function AssetEditSheet({
                                     autoCapitalize="characters"
                                     autoComplete="off"
                                     spellCheck={false}
+                                    dir="auto"
+                                    className="rtl:text-right"
                                   />
                                 </FormControl>
-                                <p className="text-muted-foreground text-xs">
+                                <FormDescription className="text-xs">
                                   {t("asset:editSheet.symbol_rename_hint")}
-                                </p>
+                                </FormDescription>
                                 <FormMessage />
                               </FormItem>
                             )}
@@ -1001,7 +1002,8 @@ export function AssetEditSheet({
                               aria-label={t("asset:editSheet.symbol")}
                               value={asset.displayCode ?? ""}
                               disabled
-                              className="bg-muted/50"
+                              dir="auto"
+                              className="bg-muted/50 rtl:text-right"
                             />
                           </div>
                         )}

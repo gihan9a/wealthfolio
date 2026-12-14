@@ -51,27 +51,34 @@ test("asset exchange edits preserve identity or report conflicts explicitly", as
     assets.push(await response.json());
   }
   const original = assets[0];
+  // A case-only edit is stored verbatim, which is how a mixed-case symbol arises.
+  const storedCode = `Testmic${symbol.slice("TESTMIC".length)}`;
+  const recased = await page.request.put(`${api}/assets/profile/${original.id}`, {
+    data: { name: `${name} XNYS`, displayCode: storedCode, notes: "", quoteMode: "MANUAL" },
+  });
+  expect(recased.ok()).toBeTruthy();
   const readOriginal = async () => {
     const response = await page.request.get(`${api}/assets`);
     expect(response.ok()).toBeTruthy();
     const current = await response.json();
     return current.find((asset: { id: string }) => asset.id === original.id);
   };
-  await openEditor(page, `${name} XNYS`, symbol);
+  await openEditor(page, `${name} XNYS`, storedCode);
   await page.getByPlaceholder("Add any context or links").fill("Saved notes");
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: symbol, exact: true })).not.toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(await readOriginal()).toMatchObject({
     id: original.id,
+    displayCode: storedCode,
     notes: "Saved notes",
     instrumentKey: `EQUITY:${symbol}@XNYS`,
     instrumentExchangeMic: "XNYS",
   });
 
-  await openEditor(page, `${name} XNYS`, symbol);
+  await openEditor(page, `${name} XNYS`, storedCode);
   await page.getByPlaceholder("Add any context or links").fill("Unsaved conflict notes");
   await page
-    .getByRole("dialog", { name: symbol, exact: true })
+    .getByRole("dialog", { name: storedCode, exact: true })
     .getByRole("combobox")
     .filter({ hasText: "(XNYS)" })
     .click();
@@ -79,7 +86,7 @@ test("asset exchange edits preserve identity or report conflicts explicitly", as
   await page.getByRole("option", { name: /\(XNAS\)$/ }).click();
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
   await expect(page.getByText(/Another asset already has this identity/)).toBeVisible();
-  await expect(page.getByRole("dialog", { name: symbol, exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: storedCode, exact: true })).toBeVisible();
   expect(await readOriginal()).toMatchObject({
     notes: "Saved notes",
     instrumentKey: `EQUITY:${symbol}@XNYS`,
@@ -88,14 +95,14 @@ test("asset exchange edits preserve identity or report conflicts explicitly", as
 
   // An ISO-only venue needs no provider catalog entry to be selected and saved.
   await page
-    .getByRole("dialog", { name: symbol, exact: true })
+    .getByRole("dialog", { name: storedCode, exact: true })
     .getByRole("combobox")
     .filter({ hasText: "(XNAS)" })
     .click();
   await page.getByPlaceholder("Search exchanges...").fill("21XX");
   await page.getByRole("option", { name: /\(21XX\)$/ }).click();
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: symbol, exact: true })).not.toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(await readOriginal()).toMatchObject({
     id: original.id,
     instrumentKey: `EQUITY:${symbol}@21XX`,
@@ -143,8 +150,12 @@ test("renaming a security keeps its records and refuses a taken symbol", async (
       "GET",
       `/market-data/quotes/history?symbol=${security.id}`,
     );
+  const storedSecurities = () => api<{ id: string; name: string }[]>(page, "GET", "/assets");
   const storedSecurity = async (id: string) =>
-    (await api<{ id: string }[]>(page, "GET", "/assets")).find((asset) => asset.id === id);
+    (await storedSecurities()).find((asset) => asset.id === id);
+  const idsNamed = async () =>
+    (await storedSecurities()).filter((asset) => asset.name === name).map((asset) => asset.id);
+  expect(await idsNamed()).toEqual([security.id]);
   const pricesBefore = await priceHistory();
   expect(pricesBefore.length).toBeGreaterThan(0);
 
@@ -159,7 +170,8 @@ test("renaming a security keeps its records and refuses a taken symbol", async (
   await sheet.getByRole("textbox", { name: "Symbol" }).fill(cseSymbol.toLowerCase());
   await pickColombo(sheet);
   await save.click();
-  await expect(sheet).not.toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await idsNamed()).toEqual([security.id]);
 
   // Securities, Holdings and Activities all read the new symbol.
   const securityRow = page.getByRole("row").filter({ hasText: name });
@@ -186,6 +198,7 @@ test("renaming a security keeps its records and refuses a taken symbol", async (
   // A second security can't take the same symbol and exchange.
   const other = await createSecurity(otherName, otherSymbol);
   const otherBefore = await storedSecurity(other.id);
+  const renamedBefore = await storedSecurity(security.id);
   sheet = await openEditor(page, otherName, otherSymbol);
   await sheet.getByRole("textbox", { name: "Symbol" }).fill(cseSymbol);
   await pickColombo(sheet);
@@ -193,4 +206,39 @@ test("renaming a security keeps its records and refuses a taken symbol", async (
   await expect(page.getByText(/choose a different symbol or exchange/)).toBeVisible();
   await expect(sheet).toBeVisible();
   expect(await storedSecurity(other.id)).toEqual(otherBefore);
+  expect(await storedSecurity(security.id)).toEqual(renamedBefore);
+});
+
+// Intent: a security already on Colombo needs only its symbol changed.
+test("renaming only the symbol of a Colombo security rekeys it in place", async ({ page }) => {
+  page.setDefaultTimeout(15000);
+  await loginIfNeeded(page);
+
+  const stem = `JKH${Date.now().toString(36).toUpperCase()}`;
+  const name = uniqueName("John Keells Holdings PLC");
+  const security = await api<{ id: string }>(page, "POST", "/assets", {
+    kind: "INVESTMENT",
+    name,
+    displayCode: `${stem}.N`,
+    instrumentSymbol: `${stem}.N`,
+    instrumentType: "EQUITY",
+    instrumentExchangeMic: "XCOL",
+    quoteMode: "MANUAL",
+    quoteCcy: "LKR",
+  });
+
+  const sheet = await openEditor(page, name, `${stem}.N`);
+  await sheet.getByRole("textbox", { name: "Symbol" }).fill(`${stem}.N0000`);
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("row").filter({ hasText: name })).toContainText(`${stem}.N0000`);
+
+  const stored = await api<{ id: string; name: string }[]>(page, "GET", "/assets");
+  expect(stored.filter((asset) => asset.name === name)).toEqual([
+    expect.objectContaining({
+      id: security.id,
+      displayCode: `${stem}.N0000`,
+      instrumentKey: `EQUITY:${stem}.N0000@XCOL`,
+    }),
+  ]);
 });

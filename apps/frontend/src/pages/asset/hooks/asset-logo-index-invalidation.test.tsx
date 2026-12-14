@@ -1,5 +1,5 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -113,6 +113,45 @@ describe("asset logo index invalidation", () => {
   });
 });
 
+// Intent: the Securities list shows a saved symbol, and reopening the editor
+// from it can't send the previous one back.
+describe("asset profile save", () => {
+  it("has the Securities list refreshed by the time it resolves", async () => {
+    let symbol = "ACL.N";
+    adapterMocks.updateAssetProfile.mockImplementationOnce(async () => {
+      symbol = "ACL.N0000";
+      return { id: assetId };
+    });
+    const { queryClient, wrapper } = createHarness();
+    const { result } = renderHook(
+      () => ({
+        securities: useQuery({
+          queryKey: [QueryKeys.ASSETS],
+          // Slower than the save, as a list read over HTTP can be.
+          queryFn: async () => {
+            const read = symbol;
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            return read;
+          },
+        }),
+        profile: useAssetProfileMutations(),
+      }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.securities.data).toBe("ACL.N"));
+
+    await act(async () => {
+      await result.current.profile.updateAssetProfileMutation.mutateAsync({
+        id: assetId,
+        displayCode: "ACL.N0000",
+      });
+    });
+
+    // The cache, not the rendered hook: React hears about it a tick later.
+    expect(queryClient.getQueryData([QueryKeys.ASSETS])).toBe("ACL.N0000");
+  });
+});
+
 describe("asset profile identity conflicts", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -144,5 +183,25 @@ describe("asset profile identity conflicts", () => {
       }),
     );
     expect(invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  // Intent: suggest another symbol only where the editor lets it be changed.
+  it.each([
+    ["EQUITY", enAsset.editSheet.identity_conflict_symbol],
+    ["OPTION", enAsset.editSheet.identity_conflict],
+  ])("words the advice for a %s", async (instrumentType, description) => {
+    adapterMocks.updateAssetProfile.mockRejectedValueOnce(
+      new BackendError("ASSET_IDENTITY_CONFLICT"),
+    );
+    const { wrapper } = createHarness();
+    const { result } = renderHook(useAssetProfileMutations, { wrapper });
+
+    await act(async () => {
+      await expect(
+        result.current.updateAssetProfileMutation.mutateAsync({ id: assetId, instrumentType }),
+      ).rejects.toThrow();
+    });
+
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description }));
   });
 });

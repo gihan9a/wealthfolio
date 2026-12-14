@@ -4764,7 +4764,8 @@ mod tests {
     }
 
     /// Renaming a CSE security to its full symbol keeps the record, so what
-    /// references its id stays with it. The payload is the edit sheet's.
+    /// references its id stays with it. The lowercase input shows the server
+    /// normalizes a changed symbol.
     #[tokio::test]
     async fn update_asset_profile_renames_the_symbol_in_place() {
         let existing = Asset {
