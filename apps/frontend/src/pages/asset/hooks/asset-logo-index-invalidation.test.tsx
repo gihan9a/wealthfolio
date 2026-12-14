@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAlternativeAssetMutations } from "@/pages/asset/alternative-assets/hooks/use-alternative-asset-mutations";
 import { toast } from "@wealthfolio/ui/components/ui/use-toast";
+import enAsset from "@/i18n/locales/en/asset.json";
 import { BackendError } from "@/lib/backend-error";
 import { QueryKeys } from "@/lib/query-keys";
 
@@ -139,8 +140,7 @@ describe("asset profile identity conflicts", () => {
     expect(toast).toHaveBeenCalledWith(
       expect.objectContaining({
         variant: "destructive",
-        description:
-          "Another asset already has this identity. Your changes were not saved. Use the existing asset or choose a different exchange.",
+        description: enAsset.editSheet.identity_conflict,
       }),
     );
     expect(invalidateQueries).not.toHaveBeenCalled();

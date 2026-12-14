@@ -1,5 +1,29 @@
-import { expect, test } from "./fixtures";
-import { BASE_URL, loginIfNeeded } from "./helpers";
+import { api, createAccount, createActivity, getActivity, uniqueName } from "./api";
+import { expect, test, type Page } from "./fixtures";
+import { BASE_URL, gotoActivities, loginIfNeeded } from "./helpers";
+
+/** Opens the edit sheet of the security listed under `name`, whose title is `symbol`. */
+async function openEditor(page: Page, name: string, symbol: string) {
+  await page.goto(`${BASE_URL}/settings/securities`, { waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("heading", { name: "Securities" })).toBeVisible();
+  const reset = page.getByRole("button", { name: "Reset", exact: true });
+  const row = page.getByRole("row").filter({ hasText: name });
+  await expect(reset.or(row).first()).toBeVisible({ timeout: 15000 });
+  if (await reset.isVisible()) await reset.click();
+  await expect(row).toBeVisible();
+  const sheet = page.getByRole("dialog", { name: symbol, exact: true });
+  // Initial query refreshes can remount the row and close its menu.
+  await expect(async () => {
+    if (await sheet.isVisible()) return;
+    const edit = page.getByRole("menuitem", { name: "Edit", exact: true });
+    if (!(await edit.isVisible())) {
+      await row.getByRole("button", { name: "Open actions" }).click();
+    }
+    await edit.click({ timeout: 2000 });
+  }).toPass({ timeout: 15000 });
+  await expect(sheet).toBeVisible();
+  return sheet;
+}
 
 test("asset exchange edits preserve identity or report conflicts explicitly", async ({ page }) => {
   test.setTimeout(180000);
@@ -31,27 +55,7 @@ test("asset exchange edits preserve identity or report conflicts explicitly", as
     const current = await response.json();
     return current.find((asset: { id: string }) => asset.id === original.id);
   };
-  const openEditor = async () => {
-    await page.goto(`${BASE_URL}/settings/securities`, { waitUntil: "domcontentloaded" });
-    await expect(page.getByRole("heading", { name: "Securities" })).toBeVisible();
-    const reset = page.getByRole("button", { name: "Reset", exact: true });
-    const row = page.getByRole("row").filter({ hasText: "Exchange edit test XNYS" });
-    await expect(reset.or(row).first()).toBeVisible({ timeout: 15000 });
-    if (await reset.isVisible()) await reset.click();
-    await expect(row).toBeVisible();
-    // Initial query refreshes can remount the row and close its menu.
-    await expect(async () => {
-      if (await page.getByRole("dialog", { name: "TESTMIC20", exact: true }).isVisible()) return;
-      const edit = page.getByRole("menuitem", { name: "Edit", exact: true });
-      if (!(await edit.isVisible())) {
-        await row.getByRole("button", { name: "Open actions" }).click();
-      }
-      await edit.click({ timeout: 2000 });
-    }).toPass({ timeout: 15000 });
-    await expect(page.getByRole("dialog", { name: "TESTMIC20", exact: true })).toBeVisible();
-  };
-
-  await openEditor();
+  await openEditor(page, "Exchange edit test XNYS", "TESTMIC20");
   await page.getByPlaceholder("Add any context or links").fill("Saved notes");
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "TESTMIC20", exact: true })).not.toBeVisible();
@@ -62,7 +66,7 @@ test("asset exchange edits preserve identity or report conflicts explicitly", as
     instrumentExchangeMic: "XNYS",
   });
 
-  await openEditor();
+  await openEditor(page, "Exchange edit test XNYS", "TESTMIC20");
   await page.getByPlaceholder("Add any context or links").fill("Unsaved conflict notes");
   await page
     .getByRole("dialog", { name: "TESTMIC20", exact: true })
@@ -95,4 +99,93 @@ test("asset exchange edits preserve identity or report conflicts explicitly", as
     instrumentKey: "EQUITY:TESTMIC20@21XX",
     instrumentExchangeMic: "21XX",
   });
+});
+
+// Intent: a user renames ACL.N to the symbol the Colombo Stock Exchange uses,
+// sees it everywhere, and keeps the security's transactions and price history.
+test("renaming a security keeps its records and refuses a taken symbol", async ({ page }) => {
+  test.setTimeout(180000);
+  page.setDefaultTimeout(15000);
+  await loginIfNeeded(page);
+
+  const name = uniqueName("ACL Cables PLC");
+  const otherName = uniqueName("ACL Cables duplicate");
+  const createSecurity = (securityName: string, symbol: string, mic?: string) =>
+    api<{ id: string }>(page, "POST", "/assets", {
+      kind: "INVESTMENT",
+      name: securityName,
+      displayCode: symbol,
+      instrumentSymbol: symbol,
+      instrumentType: "EQUITY",
+      instrumentExchangeMic: mic,
+      quoteMode: "MANUAL",
+      quoteCcy: "LKR",
+    });
+  const security = await createSecurity(name, "ACL.N");
+  const account = await createAccount(page, { name: uniqueName("CSE broker"), currency: "LKR" });
+  const buy = await createActivity(page, {
+    accountId: account.id,
+    activityType: "BUY",
+    activityDate: new Date().toISOString(),
+    quantity: 100,
+    unitPrice: 82.5,
+    currency: "LKR",
+    asset: { id: security.id },
+  });
+  const priceHistory = () =>
+    api<{ timestamp: string; close: number }[]>(
+      page,
+      "GET",
+      `/market-data/quotes/history?symbol=${security.id}`,
+    );
+  const storedSecurity = async (id: string) =>
+    (await api<{ id: string }[]>(page, "GET", "/assets")).find((asset) => asset.id === id);
+  const pricesBefore = await priceHistory();
+  expect(pricesBefore.length).toBeGreaterThan(0);
+
+  const pickColombo = async (sheet: Awaited<ReturnType<typeof openEditor>>) => {
+    await sheet.getByRole("combobox", { name: "Exchange" }).click();
+    await page.getByPlaceholder("Search exchanges...").fill("XCOL");
+    await page.getByRole("option", { name: /\(XCOL\)$/ }).click();
+  };
+  const save = page.getByRole("button", { name: "Save changes", exact: true });
+
+  let sheet = await openEditor(page, name, "ACL.N");
+  await sheet.getByRole("textbox", { name: "Symbol" }).fill("acl.n0000");
+  await pickColombo(sheet);
+  await save.click();
+  await expect(sheet).not.toBeVisible();
+
+  // Securities, Holdings and Activities all read the new symbol.
+  const securityRow = page.getByRole("row").filter({ hasText: name });
+  await expect(securityRow).toContainText("ACL.N0000");
+
+  expect(await storedSecurity(security.id)).toMatchObject({
+    displayCode: "ACL.N0000",
+    instrumentKey: "EQUITY:ACL.N0000@XCOL",
+  });
+  expect(await getActivity(page, buy.id)).toMatchObject({
+    assetId: security.id,
+    assetSymbol: "ACL.N0000",
+    quantity: "100",
+  });
+  expect(await priceHistory()).toEqual(pricesBefore);
+
+  await page.goto(`${BASE_URL}/holdings`, { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("ACL.N0000", { exact: true }).first()).toBeVisible({
+    timeout: 30000,
+  });
+  await gotoActivities(page);
+  await expect(page.getByText("ACL.N0000", { exact: true }).first()).toBeVisible();
+
+  // A second security can't take the same symbol and exchange.
+  const other = await createSecurity(otherName, "ACL.X");
+  const otherBefore = await storedSecurity(other.id);
+  sheet = await openEditor(page, otherName, "ACL.X");
+  await sheet.getByRole("textbox", { name: "Symbol" }).fill("ACL.N0000");
+  await pickColombo(sheet);
+  await save.click();
+  await expect(page.getByText(/choose a different symbol or exchange/)).toBeVisible();
+  await expect(sheet).toBeVisible();
+  expect(await storedSecurity(other.id)).toEqual(otherBefore);
 });

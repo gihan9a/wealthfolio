@@ -4763,6 +4763,49 @@ mod tests {
         assert_eq!(unchanged.instrument_exchange_mic.as_deref(), Some("XNYS"));
     }
 
+    /// Renaming a CSE security to its full symbol keeps the record, so what
+    /// references its id stays with it. The payload is the edit sheet's.
+    #[tokio::test]
+    async fn update_asset_profile_renames_the_symbol_in_place() {
+        let existing = Asset {
+            id: "jkh".to_string(),
+            name: Some("John Keells Holdings PLC".to_string()),
+            display_code: Some("JKH.N".to_string()),
+            instrument_symbol: Some("JKH.N".to_string()),
+            instrument_exchange_mic: Some("XCOL".to_string()),
+            instrument_type: Some(InstrumentType::Equity),
+            instrument_key: Some("EQUITY:JKH.N@XCOL".to_string()),
+            quote_ccy: "LKR".to_string(),
+            ..Default::default()
+        };
+        let service = test_asset_service(vec![existing], TestQuoteService::default());
+
+        let asset = service
+            .update_asset_profile(
+                "jkh",
+                UpdateAssetProfile {
+                    name: Some("John Keells Holdings PLC".to_string()),
+                    notes: String::new(),
+                    display_code: Some("jkh.n0000".to_string()),
+                    instrument_symbol: None,
+                    instrument_exchange_mic: Some(Some("XCOL".to_string())),
+                    instrument_type: Some(InstrumentType::Equity),
+                    quote_ccy: Some("LKR".to_string()),
+                    kind: None,
+                    quote_mode: Some(QuoteMode::Market),
+                    provider_config: None,
+                    metadata: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(asset.id, "jkh");
+        assert_eq!(asset.display_code.as_deref(), Some("JKH.N0000"));
+        assert_eq!(asset.instrument_symbol.as_deref(), Some("JKH.N0000"));
+        assert_eq!(asset.instrument_exchange_mic.as_deref(), Some("XCOL"));
+    }
+
     #[tokio::test]
     async fn update_asset_profile_rejects_exchange_collision_without_changing_either_asset() {
         for (old_mic, target_mic) in [

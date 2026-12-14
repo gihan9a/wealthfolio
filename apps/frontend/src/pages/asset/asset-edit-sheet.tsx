@@ -100,33 +100,48 @@ const QuoteMode = {
 
 type QuoteMode = (typeof QuoteMode)[keyof typeof QuoteMode];
 
-const assetFormSchema = (t: TFunction) =>
-  z.object({
-    name: z.string().optional(),
-    notes: z.string().optional(),
-    isin: z.string().optional(),
-    instrumentType: z.string().optional(),
-    quoteCcy: z.string().min(1, t("asset:editSheet.currency_required")),
-    instrumentExchangeMic: z.string().optional(),
-    quoteMode: z.enum([QuoteMode.MARKET, QuoteMode.MANUAL]),
-    preferredProvider: z.string().optional(),
-    providerConfig: z.array(providerOverrideSchema).optional(),
-    // Optional/nullable is load-bearing: the Market Data tab submits this same
-    // form, and a blocking error here would fail that save with no visible
-    // FormMessage on that tab.
-    contractMultiplier: z.coerce
-      .number()
-      .positive({ message: t("activity:form.err_multiplier_gt_zero") })
-      .optional()
-      .nullable(),
-    maturityDate: z.date().optional().nullable(),
-    // min(0), not positive(): zero-coupon T-bills are valid and common.
-    couponRate: z.coerce.number().min(0).optional().nullable(),
-    couponFrequency: z.string().optional(),
-  });
+const assetFormSchema = (t: TFunction, storedSymbol: string) =>
+  z
+    .object({
+      symbol: z.string(),
+      name: z.string().optional(),
+      notes: z.string().optional(),
+      isin: z.string().optional(),
+      instrumentType: z.string().optional(),
+      quoteCcy: z.string().min(1, t("asset:editSheet.currency_required")),
+      instrumentExchangeMic: z.string().optional(),
+      quoteMode: z.enum([QuoteMode.MARKET, QuoteMode.MANUAL]),
+      preferredProvider: z.string().optional(),
+      providerConfig: z.array(providerOverrideSchema).optional(),
+      // Optional/nullable is load-bearing: the Market Data tab submits this same
+      // form, and a blocking error here would fail that save with no visible
+      // FormMessage on that tab.
+      contractMultiplier: z.coerce
+        .number()
+        .positive({ message: t("activity:form.err_multiplier_gt_zero") })
+        .optional()
+        .nullable(),
+      maturityDate: z.date().optional().nullable(),
+      // min(0), not positive(): zero-coupon T-bills are valid and common.
+      couponRate: z.coerce.number().min(0).optional().nullable(),
+      couponFrequency: z.string().optional(),
+    })
+    .superRefine(({ instrumentType, symbol }, ctx) => {
+      // An asset stored without a symbol must stay savable while it is left alone.
+      if (isSymbolEditable(instrumentType) && symbol !== storedSymbol && !symbol.trim()) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["symbol"],
+          message: t("asset:editSheet.symbol_required"),
+        });
+      }
+    });
 
 type AssetFormValues = z.infer<ReturnType<typeof assetFormSchema>>;
 type ProviderOverride = z.infer<typeof providerOverrideSchema>;
+
+// Option, bond, crypto, metal and FX symbols encode contract, ISIN or pair parts.
+const isSymbolEditable = (instrumentType?: string | null): boolean => instrumentType === "EQUITY";
 
 const normalizeMic = (mic?: string | null): string => mic?.trim().toUpperCase() ?? "";
 
@@ -613,8 +628,11 @@ export function AssetEditSheet({
   }, [taxonomies]);
 
   const form = useForm<AssetFormValues>({
-    resolver: zodResolver(assetFormSchema(t)) as Resolver<AssetFormValues>,
+    resolver: zodResolver(
+      assetFormSchema(t, asset?.displayCode ?? ""),
+    ) as Resolver<AssetFormValues>,
     defaultValues: {
+      symbol: asset?.displayCode ?? "",
       name: asset?.name ?? "",
       notes: asset?.notes ?? "",
       isin: extractIsin(asset?.metadata),
@@ -646,11 +664,15 @@ export function AssetEditSheet({
   // so read the live form value rather than the persisted one.
   const watchedInstrumentType = form.watch("instrumentType");
   const defaultMultiplier = instrumentDefaultMultiplier(watchedInstrumentType);
+  const symbolEditable = isSymbolEditable(watchedInstrumentType);
+  const typedSymbol = form.watch("symbol").trim();
+  const symbolInUse = (symbolEditable && typedSymbol) || (asset?.displayCode ?? "");
 
   // Reset form when asset changes
   useEffectOnChange(() => {
     if (asset) {
       form.reset({
+        symbol: asset.displayCode ?? "",
         name: asset.name ?? "",
         notes: asset.notes ?? "",
         isin: extractIsin(asset.metadata),
@@ -736,7 +758,14 @@ export function AssetEditSheet({
         // Update profile with all fields including quote mode
         await updateAssetProfileMutation.mutateAsync({
           id: asset.id,
-          displayCode: asset.displayCode,
+          // An untouched or locked symbol goes back exactly as stored, so a save of
+          // something else never rewrites a legacy identity. A typed one is
+          // uppercased here because the server keeps it verbatim when the edit
+          // only changes its case or spacing.
+          displayCode:
+            isSymbolEditable(values.instrumentType) && values.symbol !== (asset.displayCode ?? "")
+              ? values.symbol.trim().toUpperCase()
+              : asset.displayCode,
           name: values.name || "",
           notes: values.notes ?? "",
           instrumentType: values.instrumentType || null,
@@ -758,6 +787,11 @@ export function AssetEditSheet({
     },
     [asset, updateAssetProfileMutation, onOpenChange, symbolValidations, t],
   );
+
+  // Market data submits the same form, but the symbol's error shows only on General.
+  const submitForm = form.handleSubmit(handleSave, (errors) => {
+    if (errors.symbol) setActiveTab("general");
+  });
 
   const isManualMode = form.watch("quoteMode") === QuoteMode.MANUAL;
   const isSaving = updateAssetProfileMutation.isPending;
@@ -849,11 +883,7 @@ export function AssetEditSheet({
             {/* General Tab */}
             <TabsContent value="general" className="mt-0 h-full">
               <Form {...form}>
-                <form
-                  id={generalFormId}
-                  onSubmit={form.handleSubmit(handleSave)}
-                  className="space-y-6"
-                >
+                <form id={generalFormId} onSubmit={submitForm} className="space-y-6">
                   {/* FX: Base and Quote Currency (both disabled) */}
                   {asset.kind === "FX" ? (
                     <div className="space-y-6">
@@ -940,17 +970,41 @@ export function AssetEditSheet({
                     /* Regular assets: Symbol, Currency, Name, Notes, Asset Type, Exchange */
                     <div className="space-y-6">
                       <div className="grid gap-4 md:grid-cols-2">
-                        <div className="space-y-2">
-                          <label className="text-sm font-medium">
-                            {t("asset:editSheet.symbol")}
-                          </label>
-                          <Input
-                            aria-label={t("asset:editSheet.symbol")}
-                            value={asset.displayCode ?? ""}
-                            disabled
-                            className="bg-muted/50"
+                        {symbolEditable ? (
+                          <FormField
+                            control={form.control}
+                            name="symbol"
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t("asset:editSheet.symbol")}</FormLabel>
+                                <FormControl>
+                                  <Input
+                                    {...field}
+                                    autoCapitalize="characters"
+                                    autoComplete="off"
+                                    spellCheck={false}
+                                  />
+                                </FormControl>
+                                <p className="text-muted-foreground text-xs">
+                                  {t("asset:editSheet.symbol_rename_hint")}
+                                </p>
+                                <FormMessage />
+                              </FormItem>
+                            )}
                           />
-                        </div>
+                        ) : (
+                          <div className="space-y-2">
+                            <label className="text-sm font-medium">
+                              {t("asset:editSheet.symbol")}
+                            </label>
+                            <Input
+                              aria-label={t("asset:editSheet.symbol")}
+                              value={asset.displayCode ?? ""}
+                              disabled
+                              className="bg-muted/50"
+                            />
+                          </div>
+                        )}
                         <FormField
                           control={form.control}
                           name="quoteCcy"
@@ -1402,7 +1456,7 @@ export function AssetEditSheet({
                             </p>
                             <p className="text-muted-foreground text-xs">
                               {t("asset:editSheet.using_symbol_for_all", {
-                                symbol: asset.displayCode ?? "",
+                                symbol: symbolInUse,
                               })}
                             </p>
                           </div>
@@ -1468,7 +1522,7 @@ export function AssetEditSheet({
               type={activeTab === "general" ? "submit" : "button"}
               form={activeTab === "general" ? generalFormId : undefined}
               className="flex-1 sm:flex-none"
-              onClick={activeTab === "market-data" ? form.handleSubmit(handleSave) : undefined}
+              onClick={activeTab === "market-data" ? submitForm : undefined}
               disabled={isSaving}
             >
               {isSaving
