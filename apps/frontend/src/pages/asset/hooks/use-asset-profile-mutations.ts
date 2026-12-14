@@ -5,6 +5,7 @@ import { updateAssetProfile, updateQuoteMode, logger } from "@/adapters";
 import { toast } from "@wealthfolio/ui/components/ui/use-toast";
 import { QueryKeys } from "@/lib/query-keys";
 import { backendError } from "@/lib/backend-error";
+import type { Asset } from "@/lib/types";
 import { isSymbolEditable } from "../asset-utils";
 
 export const useAssetProfileMutations = () => {
@@ -13,16 +14,13 @@ export const useAssetProfileMutations = () => {
 
   const handleSuccess = (message: string, assetId: string) => {
     queryClient.invalidateQueries({ queryKey: [QueryKeys.HOLDINGS] });
-    const profileRefresh = queryClient.invalidateQueries({
-      queryKey: [QueryKeys.ASSET_DATA, assetId],
-    });
+    queryClient.invalidateQueries({ queryKey: [QueryKeys.ASSET_DATA, assetId] });
     queryClient.invalidateQueries({ queryKey: [QueryKeys.ACTIVITY_DATA] });
     queryClient.invalidateQueries({ queryKey: [QueryKeys.CURRENT_VALUATION] });
     toast({
       title: message,
       variant: "success",
     });
-    return profileRefresh;
   };
 
   const handleError = (action: string, description?: string) => {
@@ -33,16 +31,34 @@ export const useAssetProfileMutations = () => {
     });
   };
 
+  // The edit sheet sends back the symbol its screen holds. Write the saved asset
+  // into the caches it opens from, so a failed re-read can't undo a rename.
+  const cacheSavedAsset = (saved: Asset) => {
+    const apply = (cached: Asset): Asset => ({
+      ...cached,
+      ...saved,
+      // The update response doesn't derive the exchange name; only reads do.
+      exchangeName:
+        saved.instrumentExchangeMic === cached.instrumentExchangeMic
+          ? cached.exchangeName
+          : saved.exchangeName,
+    });
+    queryClient.setQueryData<Asset | null>(
+      [QueryKeys.ASSET_DATA, saved.id],
+      (cached) => cached && apply(cached),
+    );
+    queryClient.setQueryData<Asset[]>([QueryKeys.ASSETS], (cached) =>
+      cached?.map((asset) => (asset.id === saved.id ? apply(asset) : asset)),
+    );
+  };
+
   const updateAssetProfileMutation = useMutation({
     mutationFn: updateAssetProfile,
     onSuccess: (result) => {
+      cacheSavedAsset(result);
       queryClient.invalidateQueries({ queryKey: [QueryKeys.ENTITY_IMAGE_INDEX] });
-      // The edit sheet sends back the symbol its screen holds, so the save resolves
-      // only once those reads are fresh; a quick reopen can't undo a rename.
-      return Promise.all([
-        handleSuccess(i18n.t("asset:notifications.profile_updated"), result.id),
-        queryClient.invalidateQueries({ queryKey: [QueryKeys.ASSETS], exact: true }),
-      ]);
+      queryClient.invalidateQueries({ queryKey: [QueryKeys.ASSETS], exact: true });
+      handleSuccess(i18n.t("asset:notifications.profile_updated"), result.id);
     },
     onError: (error, payload) => {
       logger.error(`Error updating asset profile: ${error}`);

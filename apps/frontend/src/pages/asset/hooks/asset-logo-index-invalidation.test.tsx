@@ -113,42 +113,53 @@ describe("asset logo index invalidation", () => {
   });
 });
 
-// Intent: the Securities list shows a saved symbol, and reopening the editor
-// from it can't send the previous one back.
+// Intent: a saved symbol is shown, and reopening either editor can't send the
+// previous one back, even when the re-read after the save fails.
 describe("asset profile save", () => {
-  it("has the Securities list refreshed by the time it resolves", async () => {
-    let symbol = "ACL.N";
-    adapterMocks.updateAssetProfile.mockImplementationOnce(async () => {
-      symbol = "ACL.N0000";
-      return { id: assetId };
-    });
+  it("keeps the saved symbol in both editors' caches when the re-reads fail", async () => {
+    const stored = {
+      id: assetId,
+      displayCode: "ACL.N",
+      instrumentExchangeMic: "XCOL",
+      exchangeName: "CSE",
+      notes: "Cables",
+    };
+    // What the update answers with: the saved row, without the derived exchange name.
+    const saved = { ...stored, displayCode: "ACL.N0000", exchangeName: null, notes: null };
+    const other = { ...stored, id: "asset-b", displayCode: "JKH.N" };
+    adapterMocks.updateAssetProfile.mockResolvedValueOnce(saved);
+    const listRead = vi.fn().mockRejectedValue(new Error("offline"));
+    const profileRead = vi.fn().mockRejectedValue(new Error("offline"));
+    listRead.mockResolvedValueOnce([stored, other]);
+    profileRead.mockResolvedValueOnce(stored);
+
     const { queryClient, wrapper } = createHarness();
     const { result } = renderHook(
       () => ({
-        securities: useQuery({
-          queryKey: [QueryKeys.ASSETS],
-          // Slower than the save, as a list read over HTTP can be.
-          queryFn: async () => {
-            const read = symbol;
-            await new Promise((resolve) => setTimeout(resolve, 20));
-            return read;
-          },
-        }),
+        securities: useQuery({ queryKey: [QueryKeys.ASSETS], queryFn: listRead }),
+        detail: useQuery({ queryKey: [QueryKeys.ASSET_DATA, assetId], queryFn: profileRead }),
         profile: useAssetProfileMutations(),
       }),
       { wrapper },
     );
-    await waitFor(() => expect(result.current.securities.data).toBe("ACL.N"));
+    await waitFor(() => expect(result.current.securities.data).toEqual([stored, other]));
+    await waitFor(() => expect(result.current.detail.data).toEqual(stored));
 
     await act(async () => {
       await result.current.profile.updateAssetProfileMutation.mutateAsync({
         id: assetId,
         displayCode: "ACL.N0000",
+        notes: null,
       });
     });
+    await waitFor(() => {
+      expect(queryClient.getQueryState([QueryKeys.ASSETS])?.status).toBe("error");
+      expect(queryClient.getQueryState([QueryKeys.ASSET_DATA, assetId])?.status).toBe("error");
+    });
 
-    // The cache, not the rendered hook: React hears about it a tick later.
-    expect(queryClient.getQueryData([QueryKeys.ASSETS])).toBe("ACL.N0000");
+    const kept = { ...saved, exchangeName: "CSE" };
+    expect(queryClient.getQueryData([QueryKeys.ASSETS])).toEqual([kept, other]);
+    expect(queryClient.getQueryData([QueryKeys.ASSET_DATA, assetId])).toEqual(kept);
   });
 });
 
