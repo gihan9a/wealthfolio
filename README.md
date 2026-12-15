@@ -1,3 +1,46 @@
+> [!NOTE]
+> This is an unofficial fork of
+> [Wealthfolio](https://github.com/wealthfolio/wealthfolio). It is not
+> affiliated with or endorsed by the Wealthfolio project. The download, app
+> store and Docker links further down are for the official app, which does not
+> include this fork's changes. To use them,
+> [build from source](#building-from-source).
+
+## About this fork
+
+This fork follows the upstream `main` branch and adds support for shares listed
+on the Colombo Stock Exchange (CSE) in Sri Lanka.
+
+- **Colombo Stock Exchange prices**
+  ([#6](https://github.com/gihan9a/wealthfolio/pull/6)): an opt-in price
+  provider, `CSE_LK`, for daily closing prices of CSE securities (exchange XCOL,
+  in LKR) from the public feed on cse.lk. Turn it on in Settings → Market Data,
+  then add each security by its full CSE symbol, such as `JKH.N0000`, with
+  exchange XCOL.
+- **Sri Lanka region** ([#4](https://github.com/gihan9a/wealthfolio/pull/4)):
+  Sri Lanka as a formatting region. Onboarding suggests LKR as the base
+  currency, and XCOL is a known exchange.
+- **Form bodies for custom price sources**
+  ([#2](https://github.com/gihan9a/wealthfolio/pull/2),
+  [#7](https://github.com/gihan9a/wealthfolio/pull/7)): a custom price source
+  can send its POST body as a form (`application/x-www-form-urlencoded`) instead
+  of JSON.
+
+### Limits of the CSE price provider
+
+- It is off by default. While it is off, the app sends no request to cse.lk.
+- The cse.lk feed is undocumented. Prices may be late, wrong or missing without
+  notice.
+- The CSE has not given written permission for this connector, and it is not
+  licensed or approved by the CSE. You are responsible for following the CSE's
+  [website terms](https://www.cse.lk/disclaimer).
+- The feed holds about one year of daily prices, so the app refuses to reset a
+  CSE security's price history.
+
+The rest of this README is upstream's, including its credits and license.
+
+---
+
 <div align="center">
   <a href="https://github.com/wealthfolio/wealthfolio">
     <img src="assets/brand/icon.png" alt="Logo" width="80" height="80">
