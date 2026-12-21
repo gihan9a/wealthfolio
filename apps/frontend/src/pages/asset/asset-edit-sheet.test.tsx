@@ -409,3 +409,74 @@ describe("AssetEditSheet exchange", () => {
     expect(payload.instrumentExchangeMic).toBeUndefined();
   });
 });
+
+// Intent: renaming a security to its CSE symbol, ACL.N to ACL.N0000, is an
+// ordinary edit for stocks and funds; other instruments keep their symbol.
+describe("AssetEditSheet symbol", () => {
+  beforeEach(() => {
+    mutateAsync.mockReset();
+    mutateAsync.mockResolvedValue(undefined);
+  });
+
+  const stock = (displayCode = "ACL.N") =>
+    buildAsset({ displayCode, instrumentExchangeMic: "XCOL", quoteCcy: "LKR" });
+  const symbolInput = () => screen.getByRole("textbox", { name: "Symbol" });
+  const save = () => fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
+  const openTab = (name: string) => fireEvent.click(screen.getByRole("tab", { name }));
+
+  async function savedSymbol() {
+    save();
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
+    return mutateAsync.mock.calls.at(-1)![0].displayCode as string;
+  }
+
+  it("describes the symbol field with what a rename keeps", () => {
+    renderSheet(stock());
+
+    expect(symbolInput()).toHaveAccessibleDescription(
+      "Transactions, holdings and prices stay with this security. Import files that use the old symbol will need matching.",
+    );
+  });
+
+  it("sends a typed symbol as the display code", async () => {
+    renderSheet(stock());
+    setInputValue(symbolInput(), "acl.n0000 ");
+
+    expect(await savedSymbol()).toBe("ACL.N0000");
+  });
+
+  it("sends an untouched symbol exactly as stored", async () => {
+    renderSheet(stock("Acl.n"));
+    setInputValue(screen.getByRole("textbox", { name: "Name" }), "ACL Cables PLC");
+
+    expect(await savedSymbol()).toBe("Acl.n");
+  });
+
+  it.each(["General", "Market data"])(
+    "blocks an empty symbol and shows why when saved from %s",
+    async (tab) => {
+      renderSheet(stock());
+      setInputValue(symbolInput(), "  ");
+      openTab(tab);
+      save();
+
+      expect(await screen.findByText("Symbol is required")).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: "General" })).toHaveAttribute("aria-selected", "true");
+      expect(mutateAsync).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["OPTION", "BOND", "CRYPTO", "METAL"])("keeps the symbol locked for %s", (type) => {
+    renderSheet(buildAsset({ instrumentType: type }));
+
+    expect(symbolInput()).toBeDisabled();
+  });
+
+  it("names the typed symbol as the one used for all providers", () => {
+    renderSheet(stock());
+    setInputValue(symbolInput(), "ACL.N0000");
+    openTab("Market data");
+
+    expect(screen.getByText('Using "ACL.N0000" for all providers.')).toBeInTheDocument();
+  });
+});

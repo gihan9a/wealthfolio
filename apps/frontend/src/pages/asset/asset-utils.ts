@@ -165,3 +165,7 @@ export const toParsedAsset = (asset: Asset): ParsedAsset => {
     countriesList: parseJsonBreakdown(legacy?.countries ?? null),
   };
 };
+
+// Option, bond, crypto, metal and FX symbols encode contract, ISIN or pair parts.
+export const isSymbolEditable = (instrumentType?: string | null): boolean =>
+  instrumentType === "EQUITY";
